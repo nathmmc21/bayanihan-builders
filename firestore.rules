@@ -1,0 +1,259 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function voicePlayer(roomCode, uid) {
+      return signedIn()
+        && exists(/databases/$(database)/documents/bayanihan_rooms/$(roomCode))
+        && (get(/databases/$(database)/documents/bayanihan_rooms/$(roomCode)).data.hostUid == uid
+          || (get(/databases/$(database)/documents/bayanihan_rooms/$(roomCode)).data.keys().hasAll(['guestUid']) && get(/databases/$(database)/documents/bayanihan_rooms/$(roomCode)).data.guestUid == uid)
+          || (get(/databases/$(database)/documents/bayanihan_rooms/$(roomCode)).data.keys().hasAll(['playerUids']) && uid in get(/databases/$(database)/documents/bayanihan_rooms/$(roomCode)).data.playerUids));
+    }
+
+    function voicePair(roomCode, recipientUid, senderUid) {
+      return recipientUid != senderUid && voicePlayer(roomCode, recipientUid) && voicePlayer(roomCode, senderUid);
+    }
+
+    function validBuilder(builder, uid) {
+      return builder is map
+        && builder.keys().hasAll(['uid', 'name', 'token'])
+        && builder.uid == uid
+        && builder.name is string
+        && builder.name.size() > 0
+        && builder.name.size() <= 32
+        && builder.token in ['carabao', 'bangka', 'parol', 'sampaguita', 'tarsier', 'bahay'];
+    }
+
+    function validPlayers(room) {
+      return room.players is list
+        && room.playerUids is list
+        && room.players.size() >= 1
+        && room.players.size() <= 4
+        && room.players.size() == room.playerUids.size()
+        && room.players[0].uid == room.playerUids[0]
+        && validBuilder(room.players[0], room.playerUids[0])
+        && (room.players.size() < 2 || (room.players[1].uid == room.playerUids[1] && validBuilder(room.players[1], room.playerUids[1]) && room.players[0].token != room.players[1].token))
+        && (room.players.size() < 3 || (room.players[2].uid == room.playerUids[2] && validBuilder(room.players[2], room.playerUids[2]) && room.players[2].token != room.players[0].token && room.players[2].token != room.players[1].token))
+        && (room.players.size() < 4 || (room.players[3].uid == room.playerUids[3] && validBuilder(room.players[3], room.playerUids[3]) && room.players[3].token != room.players[0].token && room.players[3].token != room.players[1].token && room.players[3].token != room.players[2].token));
+    }
+
+    function isParticipant(room) {
+      return (room.keys().hasAll(['playerUids']) && request.auth.uid in room.playerUids)
+        || (room.keys().hasAll(['hostUid']) && room.hostUid == request.auth.uid)
+        || (room.keys().hasAll(['guestUid']) && room.guestUid == request.auth.uid);
+    }
+
+    function roomStateUpdate() {
+      return signedIn()
+        && isParticipant(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['serializedState', 'updatedAt'])
+        && request.resource.data.serializedState is string
+        && request.resource.data.serializedState.size() < 900000
+        && request.resource.data.updatedAt is int;
+    }
+
+    function unchangedUnlessEdited(index, oldPlayers, newPlayers, uids) {
+      return uids.size() <= index
+        || (uids[index] == request.auth.uid
+          ? validBuilder(newPlayers[index], request.auth.uid)
+          : oldPlayers[index] == newPlayers[index]);
+    }
+
+    function existingPlayerUpdate() {
+      let oldRoom = resource.data;
+      let nextRoom = request.resource.data;
+      return signedIn()
+        && oldRoom.keys().hasAll(['players', 'playerUids', 'playerLimit', 'hostUid', 'host', 'guest', 'guestUid'])
+        && request.auth.uid in oldRoom.playerUids
+        && nextRoom.diff(oldRoom).affectedKeys().hasOnly(['players', 'host', 'guest', 'updatedAt'])
+        && nextRoom.playerUids == oldRoom.playerUids
+        && nextRoom.players.size() == oldRoom.players.size()
+        && unchangedUnlessEdited(0, oldRoom.players, nextRoom.players, oldRoom.playerUids)
+        && unchangedUnlessEdited(1, oldRoom.players, nextRoom.players, oldRoom.playerUids)
+        && unchangedUnlessEdited(2, oldRoom.players, nextRoom.players, oldRoom.playerUids)
+        && unchangedUnlessEdited(3, oldRoom.players, nextRoom.players, oldRoom.playerUids)
+        && validPlayers(nextRoom)
+        && nextRoom.host == nextRoom.players[0]
+        && (nextRoom.players.size() < 2
+          ? (nextRoom.guest == null && nextRoom.guestUid == null)
+          : (nextRoom.guest == nextRoom.players[1] && nextRoom.guestUid == nextRoom.playerUids[1]))
+        && nextRoom.updatedAt is int;
+    }
+
+    function newPlayerJoin() {
+      let oldRoom = resource.data;
+      let nextRoom = request.resource.data;
+      return signedIn()
+        && oldRoom.keys().hasAll(['players', 'playerUids', 'playerLimit', 'hostUid', 'host', 'guest', 'guestUid', 'allowBuildAnyTurn'])
+        && oldRoom.playerLimit in [2, 3, 4]
+        && oldRoom.players.size() < oldRoom.playerLimit
+        && !(request.auth.uid in oldRoom.playerUids)
+        && nextRoom.diff(oldRoom).affectedKeys().hasOnly(['players', 'playerUids', 'guest', 'guestUid', 'updatedAt'])
+        && nextRoom.playerUids.size() == oldRoom.playerUids.size() + 1
+        && nextRoom.players.size() == oldRoom.players.size() + 1
+        && nextRoom.players.size() == nextRoom.playerUids.size()
+        && nextRoom.playerUids[oldRoom.playerUids.size()] == request.auth.uid
+        && (oldRoom.players.size() < 1 || (nextRoom.players[0] == oldRoom.players[0] && nextRoom.playerUids[0] == oldRoom.playerUids[0]))
+        && (oldRoom.players.size() < 2 || (nextRoom.players[1] == oldRoom.players[1] && nextRoom.playerUids[1] == oldRoom.playerUids[1]))
+        && (oldRoom.players.size() < 3 || (nextRoom.players[2] == oldRoom.players[2] && nextRoom.playerUids[2] == oldRoom.playerUids[2]))
+        && validBuilder(nextRoom.players[oldRoom.players.size()], request.auth.uid)
+        && validPlayers(nextRoom)
+        && nextRoom.host == oldRoom.host
+        && nextRoom.hostUid == oldRoom.hostUid
+        && nextRoom.playerLimit == oldRoom.playerLimit
+        && nextRoom.allowBuildAnyTurn == oldRoom.allowBuildAnyTurn
+        && (oldRoom.players.size() == 1
+          ? (nextRoom.guestUid == request.auth.uid && nextRoom.guest == nextRoom.players[1])
+          : (nextRoom.guestUid == oldRoom.guestUid && nextRoom.guest == oldRoom.guest))
+        && nextRoom.updatedAt is int;
+    }
+
+    function legacyGuestJoin() {
+      let oldRoom = resource.data;
+      let nextRoom = request.resource.data;
+      return signedIn()
+        && oldRoom.keys().hasAll(['hostUid', 'host'])
+        && !oldRoom.keys().hasAll(['playerUids'])
+        && oldRoom.hostUid != request.auth.uid
+        && (!oldRoom.keys().hasAll(['guestUid']) || oldRoom.guestUid == null)
+        && nextRoom.diff(oldRoom).affectedKeys().hasOnly(['players', 'playerUids', 'guest', 'guestUid', 'updatedAt'])
+        && nextRoom.host == oldRoom.host
+        && nextRoom.guestUid == request.auth.uid
+        && nextRoom.players.size() == 2
+        && nextRoom.players[0] == oldRoom.host
+        && nextRoom.players[1] == nextRoom.guest
+        && nextRoom.playerUids.size() == 2
+        && nextRoom.playerUids[0] == oldRoom.hostUid
+        && nextRoom.playerUids[1] == request.auth.uid
+        && validBuilder(nextRoom.guest, request.auth.uid)
+        && nextRoom.updatedAt is int;
+    }
+
+    function legacyProfileUpdate() {
+      let oldRoom = resource.data;
+      let nextRoom = request.resource.data;
+      return signedIn()
+        && oldRoom.keys().hasAll(['hostUid', 'host'])
+        && !oldRoom.keys().hasAll(['playerUids'])
+        && nextRoom.diff(oldRoom).affectedKeys().hasOnly(['host', 'guest', 'players', 'updatedAt'])
+        && nextRoom.players is list
+        && ((oldRoom.hostUid == request.auth.uid
+          && validBuilder(nextRoom.host, request.auth.uid)
+          && nextRoom.players[0] == nextRoom.host
+          && (oldRoom.keys().hasAll(['guestUid']) && oldRoom.guestUid != null
+            ? (nextRoom.players.size() == 2 && nextRoom.guest == oldRoom.guest && nextRoom.players[1] == oldRoom.guest)
+            : (nextRoom.players.size() == 1 && nextRoom.guest == null)))
+          || (oldRoom.keys().hasAll(['guestUid']) && oldRoom.guestUid == request.auth.uid
+            && nextRoom.host == oldRoom.host
+            && nextRoom.players.size() == 2
+            && nextRoom.players[0] == oldRoom.host
+            && nextRoom.players[1] == nextRoom.guest
+            && validBuilder(nextRoom.guest, request.auth.uid)))
+        && nextRoom.updatedAt is int;
+    }
+
+    match /bayanihan_rooms/{roomCode} {
+      allow get: if signedIn();
+      allow list: if false;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['roomCode', 'hostUid', 'guestUid', 'host', 'guest', 'players', 'playerUids', 'playerLimit', 'allowBuildAnyTurn', 'serializedState', 'updatedAt'])
+        && request.resource.data.roomCode == roomCode
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.guestUid == null
+        && request.resource.data.host.uid == request.auth.uid
+        && validBuilder(request.resource.data.host, request.auth.uid)
+        && request.resource.data.guest == null
+        && request.resource.data.players.size() == 1
+        && request.resource.data.players[0] == request.resource.data.host
+        && request.resource.data.playerUids == [request.auth.uid]
+        && request.resource.data.playerLimit in [2, 3, 4]
+        && request.resource.data.allowBuildAnyTurn is bool
+        && request.resource.data.serializedState == null
+        && request.resource.data.updatedAt is int;
+
+      allow update: if roomStateUpdate()
+        || existingPlayerUpdate()
+        || newPlayerJoin()
+        || legacyGuestJoin()
+        || legacyProfileUpdate();
+
+      allow delete: if signedIn() && resource.data.hostUid == request.auth.uid;
+
+      match /voice_presence/{uid} {
+        allow get, list: if voicePlayer(roomCode, request.auth.uid);
+        allow create, update: if voicePlayer(roomCode, request.auth.uid)
+          && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['uid', 'sessionId', 'active', 'updatedAt'])
+          && request.resource.data.uid == uid
+          && request.resource.data.sessionId is string
+          && request.resource.data.sessionId.size() > 0
+          && request.resource.data.sessionId.size() <= 100
+          && request.resource.data.active == true
+          && request.resource.data.updatedAt is timestamp;
+        allow delete: if voicePlayer(roomCode, request.auth.uid) && request.auth.uid == uid;
+      }
+
+      match /voice/{recipientUid}/offers/{senderUid} {
+        allow get, list: if voicePlayer(roomCode, request.auth.uid) && request.auth.uid == recipientUid;
+        allow create, update: if voicePair(roomCode, recipientUid, senderUid)
+          && request.auth.uid == senderUid
+          && request.resource.data.keys().hasOnly(['from', 'to', 'fromSession', 'toSession', 'offer', 'createdAt'])
+          && request.resource.data.from == senderUid
+          && request.resource.data.to == recipientUid
+          && request.resource.data.fromSession is string
+          && request.resource.data.toSession is string
+          && request.resource.data.offer is map
+          && request.resource.data.offer.keys().hasAll(['type', 'sdp'])
+          && request.resource.data.offer.type == 'offer'
+          && request.resource.data.offer.sdp is string
+          && request.resource.data.offer.sdp.size() < 200000
+          && request.resource.data.createdAt is int;
+        allow delete: if voicePlayer(roomCode, request.auth.uid) && (request.auth.uid == recipientUid || request.auth.uid == senderUid);
+      }
+
+      match /voice/{recipientUid}/answers/{senderUid} {
+        allow get, list: if voicePlayer(roomCode, request.auth.uid) && request.auth.uid == recipientUid;
+        allow create, update: if voicePair(roomCode, recipientUid, senderUid)
+          && request.auth.uid == senderUid
+          && request.resource.data.keys().hasOnly(['from', 'to', 'fromSession', 'toSession', 'answer', 'createdAt'])
+          && request.resource.data.from == senderUid
+          && request.resource.data.to == recipientUid
+          && request.resource.data.fromSession is string
+          && request.resource.data.toSession is string
+          && request.resource.data.answer is map
+          && request.resource.data.answer.keys().hasAll(['type', 'sdp'])
+          && request.resource.data.answer.type == 'answer'
+          && request.resource.data.answer.sdp is string
+          && request.resource.data.answer.sdp.size() < 200000
+          && request.resource.data.createdAt is int;
+        allow delete: if voicePlayer(roomCode, request.auth.uid) && (request.auth.uid == recipientUid || request.auth.uid == senderUid);
+      }
+
+      match /voice/{recipientUid}/candidates/{senderUid}/items/{candidateId} {
+        allow get, list: if voicePlayer(roomCode, request.auth.uid) && request.auth.uid == recipientUid;
+        allow create: if voicePair(roomCode, recipientUid, senderUid)
+          && request.auth.uid == senderUid
+          && request.resource.data.keys().hasOnly(['from', 'to', 'fromSession', 'toSession', 'candidate', 'createdAt'])
+          && request.resource.data.from == senderUid
+          && request.resource.data.to == recipientUid
+          && request.resource.data.fromSession is string
+          && request.resource.data.toSession is string
+          && request.resource.data.candidate is map
+          && request.resource.data.candidate.keys().hasAll(['candidate'])
+          && request.resource.data.candidate.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment'])
+          && request.resource.data.candidate.candidate is string
+          && request.resource.data.candidate.candidate.size() < 4096
+          && (request.resource.data.candidate.sdpMid == null || request.resource.data.candidate.sdpMid is string)
+          && (request.resource.data.candidate.sdpMLineIndex == null || request.resource.data.candidate.sdpMLineIndex is int)
+          && (request.resource.data.candidate.usernameFragment == null || request.resource.data.candidate.usernameFragment is string)
+          && request.resource.data.createdAt is int;
+        allow update: if false;
+        allow delete: if voicePlayer(roomCode, request.auth.uid) && (request.auth.uid == recipientUid || request.auth.uid == senderUid);
+      }
+    }
+  }
+}
