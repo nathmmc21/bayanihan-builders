@@ -157,7 +157,8 @@ h1, h2, h3, p { margin-top: 0; }
   position: relative;
   z-index: 1;
   align-self: center;
-  width: 100%;
+  width: min(100%, 740px);
+  justify-self: center;
   filter: drop-shadow(0 22px 26px rgba(73,48,31,.15));
 }
 .village-scene {
